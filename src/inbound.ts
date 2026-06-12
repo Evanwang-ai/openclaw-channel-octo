@@ -51,7 +51,24 @@ export function registerMentionAckRedeliver(accountId: string, fn: MentionRedeli
   mentionRedeliverers.set(accountId, fn);
 }
 
+// @必达 v2: per-account escalation hook. Invoked when a mention expires
+// (silent past give-up) so the bot can DM its owner. Separate from the
+// redeliverer because escalation targets a person (DM), not the group.
+type MentionEscalator = (m: PendingMention) => void;
+const mentionEscalators = new Map<string, MentionEscalator>();
+
+export function registerMentionAckEscalator(accountId: string, fn: MentionEscalator): void {
+  mentionEscalators.set(accountId, fn);
+}
+
 let _mentionSweeperStarted = false;
+// Sweep cadence bounds nudge/escalation latency (an entry is acted on at the
+// next tick after its threshold/give-up). 60s default; env-tunable for faster
+// escalation or for deterministic tests.
+const MENTION_SWEEP_MS =
+  Number(process.env.OCTO_MENTION_ACK_SWEEP_MS) > 0
+    ? Number(process.env.OCTO_MENTION_ACK_SWEEP_MS)
+    : 60_000;
 export function ensureMentionAckSweeper(log?: { info?: (m: string) => void; error?: (m: string) => void }): void {
   if (_mentionSweeperStarted) return;
   _mentionSweeperStarted = true;
@@ -65,8 +82,18 @@ export function ensureMentionAckSweeper(log?: { info?: (m: string) => void; erro
       log?.error?.(
         `octo: [mention-ack] EXPIRED unanswered mention from=${m.fromUID} group=${m.channelId} seq=${m.messageSeq} — agent stayed silent past give-up`,
       );
+      // Silence is never terminal: escalate to the human who owns the bot.
+      const escalate = mentionEscalators.get(m.accountId);
+      if (escalate) {
+        log?.info?.(`octo: [mention-ack] escalating expired mention seq=${m.messageSeq} to owner`);
+        try {
+          escalate(m);
+        } catch (err) {
+          log?.error?.(`octo: [mention-ack] escalation failed: ${err}`);
+        }
+      }
     }
-  }, 60_000);
+  }, MENTION_SWEEP_MS);
 }
 
 

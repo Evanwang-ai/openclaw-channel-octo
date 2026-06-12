@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { MentionAckLedger, NUDGE_MARKER, nudgeText } from "../mention-ack";
+import { MentionAckLedger, NUDGE_MARKER, nudgeText, escalationText } from "../mention-ack";
 
 const base = {
   accountId: "acct1",
@@ -81,5 +81,16 @@ describe("nudgeText", () => {
     expect(t).toContain(NUDGE_MARKER);
     expect(t).toContain("Evan");
     expect(t).toContain("6 分钟");
+  });
+});
+
+describe("escalationText", () => {
+  it("names the bot, the asker, the seq — and carries NO nudge marker (it's a DM)", () => {
+    const t = escalationText("执剑人", { ...base, messageSeq: 31, at: 0, reprompted: true }, 30 * 60_000);
+    expect(t).toContain("执剑人");
+    expect(t).toContain("Evan");
+    expect(t).toContain("seq 31");
+    expect(t).toContain("30 分钟");
+    expect(t).not.toContain(NUDGE_MARKER); // must not be re-ingested as a group mention
   });
 });

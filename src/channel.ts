@@ -27,14 +27,14 @@ function getAgentVersion(): string {
   }
 }
 import { WKSocket } from "./socket.js";
-import { handleInboundMessage, type OctoStatusSink, sanitizeFilename, registerMentionAckRedeliver, ensureMentionAckSweeper, mentionAck } from "./inbound.js";
-import { nudgeText } from "./mention-ack.js";
+import { handleInboundMessage, type OctoStatusSink, sanitizeFilename, registerMentionAckRedeliver, registerMentionAckEscalator, ensureMentionAckSweeper, mentionAck } from "./inbound.js";
+import { nudgeText, escalationText } from "./mention-ack.js";
 import { ChannelType, MessageType, type BotMessage, type MessagePayload, type SendMessageResult } from "./types.js";
 import { buildEntitiesFromFallback, parseStructuredMentions, convertStructuredMentions, sanitizeOutboundMentions, MENTION_FORMAT_HINT } from "./mention-utils.js";
 import type { MentionEntity } from "./types.js";
 import { handleOctoMessageAction, parseTarget, resolveOutboundOctoTarget, normalizeOutboundChannelPrefix, extractInlineMentionUids } from "./actions.js";
 import { getOrCreateGroupMdCache, registerBotGroupIds, getKnownGroupIds, writeGroupMdToDisk, extractParentGroupNo } from "./group-md.js";
-import { registerOwnerUid } from "./owner-registry.js";
+import { registerOwnerUid, getOwnerUid } from "./owner-registry.js";
 import { registerKnownBot, isKnownBot } from "./bot-registry.js";
 import { preloadGroupMemberCache, getGroupMembersFromCache } from "./member-cache.js";
 import { preloadMentionPrefs } from "./mention-prefs.js";
@@ -1416,6 +1416,32 @@ export const octoPlugin: ChannelPlugin<ResolvedOctoAccount> = {
                   statusSink,
                 }),
               log,
+            );
+          });
+          // @必达 v2: when a mention expires (silent past give-up), DM the
+          // bot's owner so a human learns their agent dropped a request.
+          // Uses the bot's own token to message the owner directly (DM,
+          // channel_type=1) — no internal-token boundary crossing, and the
+          // owner uid is already known from registerBot (owner-registry).
+          registerMentionAckEscalator(account.accountId, (pm) => {
+            const ownerUid = getOwnerUid(account.accountId);
+            if (!ownerUid) {
+              log?.error?.(`octo: [mention-ack] cannot escalate seq=${pm.messageSeq}: owner unknown for account ${account.accountId}`);
+              return;
+            }
+            // Prefer the bot's resolved display name (执剑人) over the raw
+            // account label (Test) so the owner-facing message reads naturally.
+            const botName =
+              uidToNameMap.get(credentials.robot_id) || account.name || credentials.robot_id;
+            void sendMessage({
+              apiUrl: account.config.apiUrl,
+              botToken: account.config.botToken ?? "",
+              channelId: ownerUid,
+              channelType: ChannelType.DM,
+              content: escalationText(botName, pm, Date.now()),
+            }).then(
+              () => log?.info?.(`octo: [mention-ack] escalation DM sent to owner ${ownerUid} for seq=${pm.messageSeq}`),
+              (err) => log?.error?.(`octo: [mention-ack] escalation DM failed: ${err}`),
             );
           });
           ensureMentionAckSweeper(log);

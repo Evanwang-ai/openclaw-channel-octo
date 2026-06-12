@@ -116,3 +116,19 @@ export function nudgeText(botName: string, m: PendingMention, now: number): stri
     `现在就回应那条消息;确实无需回应也要回一句说明,不许默不作声。`
   );
 }
+
+/**
+ * @必达 v2 — escalation DM to the bot's owner when even the nudge failed.
+ * Silence is never a terminal state: if the bot stayed quiet past give-up,
+ * the human who owns it should learn their agent dropped a request, so they
+ * can step in. Plain text (no marker needed — it goes to a DM, never the
+ * tracked group).
+ */
+export function escalationText(botName: string, m: PendingMention, now: number): string {
+  const mins = Math.max(1, Math.round((now - m.at) / 60000));
+  const who = m.fromName || m.fromUID;
+  return (
+    `⚠️ 你的 agent「${botName}」可能卡住了:${who} 在 ${mins} 分钟前的群里 @ 了它(seq ${m.messageSeq}),` +
+    `提醒一次后仍然没有任何回应。它可能遇到了错误、缺少权限,或不知道怎么办 —— 去看一眼,必要时帮它接手。`
+  );
+}

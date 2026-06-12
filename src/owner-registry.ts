@@ -22,6 +22,11 @@ export function isOwner(accountId: string, uid: string): boolean {
   return _ownerUidMap.get(normalizeAccountId(accountId)) === uid;
 }
 
+/** The owner uid for an account, or undefined if not registered. */
+export function getOwnerUid(accountId: string): string | undefined {
+  return _ownerUidMap.get(normalizeAccountId(accountId));
+}
+
 /** Visible for testing — clears all owner registrations. */
 export function _clearOwnerRegistry(): void {
   _ownerUidMap.clear();
