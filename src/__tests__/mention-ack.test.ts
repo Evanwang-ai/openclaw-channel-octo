@@ -29,6 +29,13 @@ describe("MentionAckLedger", () => {
     expect(l.size).toBe(2);
   });
 
+  it("clears across accountId/channelId casing differences (#33 normalization)", () => {
+    const l = new MentionAckLedger();
+    l.record({ ...base, accountId: "27A8InGz6zAae7ef483_bot", channelId: "G1", messageSeq: 10, at: 1000 });
+    expect(l.clearUpTo("27a8ingz6zaae7ef483_bot", "g1", 0)).toBe(1);
+    expect(l.size).toBe(0);
+  });
+
   it("never tracks synthetic nudges (marker guard)", () => {
     const l = new MentionAckLedger();
     l.record({ ...base, messageSeq: 10, at: 1000 }, `hello ${NUDGE_MARKER} again`);

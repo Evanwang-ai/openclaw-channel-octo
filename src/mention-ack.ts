@@ -45,8 +45,14 @@ export class MentionAckLedger {
     this.giveUpMs = giveUpMs ?? DEFAULT_GIVE_UP_MS;
   }
 
+  /**
+   * Keys are case-normalized: BotFather account ids arrive in mixed casing
+   * depending on the code path (channel normalization #33), and a recorder/
+   * clearer casing mismatch would silently break clearance — the exact class
+   * of bug @必达 exists to catch elsewhere.
+   */
   private key(accountId: string, channelId: string, seq: number): string {
-    return `${accountId}|${channelId}|${seq}`;
+    return `${accountId.toLowerCase()}|${channelId.toLowerCase()}|${seq}`;
   }
 
   /** Track a direct group mention. Synthetic nudges are skipped by marker. */
@@ -66,8 +72,10 @@ export class MentionAckLedger {
    */
   clearUpTo(accountId: string, channelId: string, repliedSeq: number): number {
     let cleared = 0;
+    const acct = accountId.toLowerCase();
+    const chan = channelId.toLowerCase();
     for (const [k, m] of this.pending) {
-      if (m.accountId !== accountId || m.channelId !== channelId) continue;
+      if (m.accountId.toLowerCase() !== acct || m.channelId.toLowerCase() !== chan) continue;
       if (repliedSeq <= 0 || m.messageSeq <= repliedSeq) {
         this.pending.delete(k);
         cleared++;

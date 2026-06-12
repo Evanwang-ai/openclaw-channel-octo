@@ -19,7 +19,7 @@ import {
   getGroupMd,
   updateGroupMd,
 } from "./api-fetch.js";
-import { uploadAndSendMedia, uploadMedia, resolveRichTextContent, type UploadedMedia } from "./inbound.js";
+import { uploadAndSendMedia, uploadMedia, resolveRichTextContent, mentionAck, type UploadedMedia } from "./inbound.js";
 import { buildEntitiesFromFallback, parseStructuredMentions, convertStructuredMentions, sanitizeOutboundMentions } from "./mention-utils.js";
 import { getKnownGroupIds, extractParentGroupNo, isThreadChannelId } from "./group-md.js";
 import { checkPermission } from "./permission.js";
@@ -255,7 +255,7 @@ export async function handleOctoMessageAction(params: {
 
   switch (action) {
     case "send":
-      return handleSend({ args, apiUrl, botToken, memberMap, uidToNameMap, currentChannelId, threadId, log });
+      return handleSend({ args, apiUrl, botToken, memberMap, uidToNameMap, currentChannelId, threadId, accountId, log });
     case "read":
       return handleRead({ args, apiUrl, botToken, uidToNameMap, currentChannelId, requesterSenderId, accountId, log });
     case "search":
@@ -474,9 +474,10 @@ async function handleSend(params: {
   uidToNameMap?: Map<string, string>;
   currentChannelId?: string;
   threadId?: string | number | null;
+  accountId?: string;
   log?: LogSink;
 }): Promise<MessageActionResult> {
-  const { args, apiUrl, botToken, memberMap, uidToNameMap, currentChannelId, threadId, log } = params;
+  const { args, apiUrl, botToken, memberMap, uidToNameMap, currentChannelId, threadId, accountId, log } = params;
 
   const target = args.target as string | undefined;
   if (!target) {
@@ -801,6 +802,28 @@ async function handleSend(params: {
     // even on 2xx — fall back to undefined and let the caller see no
     // messageId rather than fabricate one.
     textMessageId = sendResult?.message_id ? String(sendResult.message_id).trim() : undefined;
+
+    // @必达: the agent answering via its message tool addresses the pending
+    // mentions in that group — without this clear it keeps getting nudged
+    // for a question it already answered (live false-positive, 2026-06-12;
+    // this tool path bypasses both the reply dispatcher and the channel
+    // outbound adapter). Account-scoped so one bot's reply never clears a
+    // co-mentioned bot's debt. message_seq is unreliable in send responses
+    // → 0 clears the whole (account, channel) slate by design.
+    if (
+      accountId &&
+      (effectiveChannelType === ChannelType.Group || effectiveChannelType === ChannelType.CommunityTopic)
+    ) {
+      try {
+        const repliedSeq = Number((sendResult as { message_seq?: number })?.message_seq) || 0;
+        const cleared = mentionAck.clearUpTo(accountId, effectiveChannelId, repliedSeq);
+        if (cleared > 0) {
+          console.log(`[octo] [mention-ack] cleared ${cleared} pending mention(s) after tool send group=${effectiveChannelId}`);
+        }
+      } catch {
+        // the ledger must never break a send
+      }
+    }
   }
 
   // Send media

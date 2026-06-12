@@ -27,7 +27,7 @@ function getAgentVersion(): string {
   }
 }
 import { WKSocket } from "./socket.js";
-import { handleInboundMessage, type OctoStatusSink, sanitizeFilename, registerMentionAckRedeliver, ensureMentionAckSweeper } from "./inbound.js";
+import { handleInboundMessage, type OctoStatusSink, sanitizeFilename, registerMentionAckRedeliver, ensureMentionAckSweeper, mentionAck } from "./inbound.js";
 import { nudgeText } from "./mention-ack.js";
 import { ChannelType, MessageType, type BotMessage, type MessagePayload, type SendMessageResult } from "./types.js";
 import { buildEntitiesFromFallback, parseStructuredMentions, convertStructuredMentions, sanitizeOutboundMentions, MENTION_FORMAT_HINT } from "./mention-utils.js";
@@ -878,6 +878,24 @@ export const octoPlugin: ChannelPlugin<ResolvedOctoAccount> = {
         ...(mentionEntities.length > 0 ? { mentionEntities } : {}),
         mentionAll: hasAtAll || undefined,
       });
+
+      // @必达: ANY successful outbound into a group addresses the conversation,
+      // including agent tool-sends that bypass the reply dispatcher. Without
+      // this, a bot that answered via its message tool keeps getting nudged
+      // for a mention it already handled (live false-positive, 2026-06-12).
+      // message_seq is often 0 in the send response — clearUpTo(…, 0) clears
+      // the whole channel, which is the designed API-quirk path.
+      if (channelType === ChannelType.Group || channelType === ChannelType.CommunityTopic) {
+        try {
+          const repliedSeq = Number((sendResult as { message_seq?: number })?.message_seq) || 0;
+          const cleared = mentionAck.clearUpTo(accountId, channelId, repliedSeq);
+          if (cleared > 0) {
+            console.log(`[octo] [mention-ack] cleared ${cleared} pending mention(s) after outbound send group=${channelId}`);
+          }
+        } catch {
+          // the ledger must never break a send
+        }
+      }
 
       return toDeliveryResult(ctx.to, sendResult);
     },
