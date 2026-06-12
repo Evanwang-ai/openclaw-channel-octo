@@ -2381,6 +2381,14 @@ export async function handleInboundMessage(params: {
 
   // --- Shared helper: resolve mentions and send text ---
   const resolveAndSendText = async (content: string, signal?: AbortSignal): Promise<SendMessageResult | undefined> => {
+    // The notification pseudo-user can never receive replies (the server
+    // rejects with not_friend by design — doorbells are one-way). Agents are
+    // told NO_REPLY, but when one replies anyway, drop it structurally
+    // instead of burning a doomed API call per turn.
+    if (!isGroup && message.from_uid === "notification") {
+      log?.debug?.("octo: dropping reply to notification pseudo-user (one-way doorbell)");
+      return undefined;
+    }
     let replyMentionUids: string[] = [];
     let replyMentionEntities: MentionEntity[] = [];
     let finalContent = content;
