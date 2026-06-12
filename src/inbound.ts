@@ -1499,9 +1499,18 @@ export async function handleInboundMessage(params: {
   }
 
   // Session ID: include spaceId for Space isolation (same user in different Spaces = different sessions)
+  // Matter doorbells (notification pseudo-user, payload carries matter_id)
+  // get a per-matter session — like a thread per matter — so the shared
+  // "notification" DM never accretes unbounded context across unrelated
+  // matters; everything about one matter lands in one focused session.
+  const doorbellMatterId = !isGroup && message.from_uid === "notification"
+    ? (message.payload as { matter_id?: string } | undefined)?.matter_id
+    : undefined;
   const sessionId = isGroup
     ? message.channel_id!
-    : spaceId ? `${spaceId}:${message.from_uid}` : message.from_uid;
+    : doorbellMatterId
+      ? `matter:${doorbellMatterId}`
+      : spaceId ? `${spaceId}:${message.from_uid}` : message.from_uid;
 
   const resolved = resolveContent(message.payload, account.config.apiUrl, log, account.config.cdnUrl);
   let rawBody = resolved.text;
