@@ -32,6 +32,44 @@ import { mkdir, unlink, readdir, stat } from "node:fs/promises";
 import { join, basename } from "node:path";
 import { randomUUID } from "node:crypto";
 
+// ─── @必达 v1: mention-ack ledger wiring (see mention-ack.ts) ──────────────
+import { MentionAckLedger, NUDGE_MARKER, nudgeText, type PendingMention } from "./mention-ack.js";
+
+export const mentionAck = new MentionAckLedger(
+  Number(process.env.OCTO_MENTION_ACK_THRESHOLD_MS) > 0
+    ? Number(process.env.OCTO_MENTION_ACK_THRESHOLD_MS)
+    : undefined,
+  Number(process.env.OCTO_MENTION_ACK_GIVEUP_MS) > 0
+    ? Number(process.env.OCTO_MENTION_ACK_GIVEUP_MS)
+    : undefined,
+);
+
+type MentionRedeliver = (m: PendingMention) => void;
+const mentionRedeliverers = new Map<string, MentionRedeliver>();
+
+export function registerMentionAckRedeliver(accountId: string, fn: MentionRedeliver): void {
+  mentionRedeliverers.set(accountId, fn);
+}
+
+let _mentionSweeperStarted = false;
+export function ensureMentionAckSweeper(log?: { info?: (m: string) => void; error?: (m: string) => void }): void {
+  if (_mentionSweeperStarted) return;
+  _mentionSweeperStarted = true;
+  setInterval(() => {
+    const { toReprompt, expired } = mentionAck.sweep(Date.now());
+    for (const m of toReprompt) {
+      log?.info?.(`octo: [mention-ack] nudging unanswered mention seq=${m.messageSeq} group=${m.channelId}`);
+      mentionRedeliverers.get(m.accountId)?.(m);
+    }
+    for (const m of expired) {
+      log?.error?.(
+        `octo: [mention-ack] EXPIRED unanswered mention from=${m.fromUID} group=${m.channelId} seq=${m.messageSeq} — agent stayed silent past give-up`,
+      );
+    }
+  }, 60_000);
+}
+
+
 // Per-inbound dispatch timeout (issue #75). The upstream OpenClaw runtime call
 // `core.channel.reply.dispatchReplyWithBufferedBlockDispatcher` is observed to
 // occasionally hang indefinitely (no resolve, no reject, no onError) — likely
@@ -1782,6 +1820,22 @@ export async function handleInboundMessage(params: {
     // Debug: log received mention info
     log?.debug?.(`octo: [RECV] mention payload: isMentioned=${isMentioned}, originalCount=${originalMentionUids.length}`);
 
+    // @必达: every direct mention enters the ack ledger; a successful reply
+    // clears it (see the finally block), the sweeper nudges the silent ones.
+    if (isMentioned && typeof message.message_seq === "number" && message.message_seq > 0) {
+      mentionAck.record(
+        {
+          accountId: account.accountId,
+          channelId: sessionId,
+          messageSeq: message.message_seq,
+          fromUID: message.from_uid,
+          fromName: uidToNameMap.get(message.from_uid),
+          at: Date.now(),
+        },
+        rawBody,
+      );
+    }
+
     if (!isMentioned) {
       // Record as pending history context (manual — avoids SDK format incompatibility)
       if (!groupHistories.has(sessionId)) {
@@ -2691,6 +2745,9 @@ export async function handleInboundMessage(params: {
           log?.info?.(`octo: [HISTORY] Bot reply done, recorded lastAnsweredSeq=${seq} | session=${sessionId}`);
         }
       }
+      // @必达: the reply settles every pending mention up to this seq.
+      const cleared = mentionAck.clearUpTo(account.accountId, sessionId, typeof seq === "number" ? seq : 0);
+      if (cleared > 0) log?.debug?.(`octo: [mention-ack] cleared ${cleared} pending mention(s) in ${sessionId}`);
     }
   }
 }

@@ -27,7 +27,8 @@ function getAgentVersion(): string {
   }
 }
 import { WKSocket } from "./socket.js";
-import { handleInboundMessage, type OctoStatusSink, sanitizeFilename } from "./inbound.js";
+import { handleInboundMessage, type OctoStatusSink, sanitizeFilename, registerMentionAckRedeliver, ensureMentionAckSweeper } from "./inbound.js";
+import { nudgeText } from "./mention-ack.js";
 import { ChannelType, MessageType, type BotMessage, type MessagePayload, type SendMessageResult } from "./types.js";
 import { buildEntitiesFromFallback, parseStructuredMentions, convertStructuredMentions, sanitizeOutboundMentions, MENTION_FORMAT_HINT } from "./mention-utils.js";
 import type { MentionEntity } from "./types.js";
@@ -1362,6 +1363,44 @@ export const octoPlugin: ChannelPlugin<ResolvedOctoAccount> = {
               registerGroupToAccount(groupId, account.accountId);
             }
           }
+
+          // @必达: register the synthetic-nudge redeliverer once per account
+          // (structured mention → deterministic routing, marker → never
+          // re-tracked) and make sure the sweeper runs.
+          registerMentionAckRedeliver(account.accountId, (pm) => {
+            const synth = {
+              channel_id: pm.channelId,
+              channel_type: 2,
+              from_uid: pm.fromUID,
+              message_seq: pm.messageSeq,
+              timestamp: Math.floor(Date.now() / 1000),
+              payload: {
+                type: 1,
+                content: nudgeText(account.name || credentials.robot_id, pm, Date.now()),
+                mention: { uids: [credentials.robot_id] },
+              },
+            } as typeof msg;
+            enqueueInbound(
+              getInboundQueueKey(account.accountId, synth),
+              () =>
+                handleInboundMessage({
+                  account,
+                  message: synth,
+                  botUid: credentials.robot_id,
+                  groupHistories,
+                  lastBotReplySeqMap,
+                  memberMap,
+                  uidToNameMap,
+                  groupCacheTimestamps,
+                  memberRobotMap,
+                  groupMdCache,
+                  log,
+                  statusSink,
+                }),
+              log,
+            );
+          });
+          ensureMentionAckSweeper(log);
 
           const inboundQueueKey = getInboundQueueKey(account.accountId, msg);
 

@@ -1,0 +1,110 @@
+/**
+ * Mention-ack ledger — @必达 v1 (结构外力量).
+ *
+ * The product complaint: "@了一只龙虾,它经常就不理我". A direct group @ is a
+ * doorbell; silence is not an acceptable terminal state. This ledger tracks
+ * every group mention aimed at the bot and, when no reply lands within the
+ * threshold, redelivers ONE synthetic nudge through the normal inbound path
+ * (so the agent wakes in the same group session and answers — or explicitly
+ * declines). Still silent after the nudge → the entry expires with a loud
+ * log line for the patrol/audit trail. Escalation to the owner is v2.
+ *
+ * Pure bookkeeping lives here (unit-tested); inbound.ts wires record/clear
+ * and the sweeper.
+ */
+
+export interface PendingMention {
+  accountId: string;
+  channelId: string; // group id
+  messageSeq: number;
+  fromUID: string;
+  fromName?: string;
+  at: number; // ms epoch when received
+  reprompted: boolean;
+}
+
+export interface SweepResult {
+  toReprompt: PendingMention[];
+  expired: PendingMention[];
+}
+
+/** Marker embedded in synthetic nudges so they are never themselves tracked. */
+export const NUDGE_MARKER = "[门铃重提]";
+
+const DEFAULT_THRESHOLD_MS = 5 * 60 * 1000; // nudge after 5 min of silence
+const DEFAULT_GIVE_UP_MS = 30 * 60 * 1000; // stop caring after 30 min
+
+export class MentionAckLedger {
+  private pending = new Map<string, PendingMention>();
+
+  readonly thresholdMs: number;
+  readonly giveUpMs: number;
+
+  constructor(thresholdMs?: number, giveUpMs?: number) {
+    this.thresholdMs = thresholdMs ?? DEFAULT_THRESHOLD_MS;
+    this.giveUpMs = giveUpMs ?? DEFAULT_GIVE_UP_MS;
+  }
+
+  private key(accountId: string, channelId: string, seq: number): string {
+    return `${accountId}|${channelId}|${seq}`;
+  }
+
+  /** Track a direct group mention. Synthetic nudges are skipped by marker. */
+  record(m: Omit<PendingMention, "reprompted">, content?: string): void {
+    if (content && content.includes(NUDGE_MARKER)) return;
+    if (!m.messageSeq || m.messageSeq <= 0) return;
+    this.pending.set(this.key(m.accountId, m.channelId, m.messageSeq), {
+      ...m,
+      reprompted: false,
+    });
+  }
+
+  /**
+   * A successful bot reply in a group addresses the conversation up to that
+   * moment: clear every pending mention in (account, channel) with
+   * seq <= repliedSeq. repliedSeq<=0 (API quirk) clears the whole channel.
+   */
+  clearUpTo(accountId: string, channelId: string, repliedSeq: number): number {
+    let cleared = 0;
+    for (const [k, m] of this.pending) {
+      if (m.accountId !== accountId || m.channelId !== channelId) continue;
+      if (repliedSeq <= 0 || m.messageSeq <= repliedSeq) {
+        this.pending.delete(k);
+        cleared++;
+      }
+    }
+    return cleared;
+  }
+
+  /** Entries past threshold get ONE reprompt; past giveUp they expire. */
+  sweep(now: number): SweepResult {
+    const out: SweepResult = { toReprompt: [], expired: [] };
+    for (const [k, m] of this.pending) {
+      const age = now - m.at;
+      if (age >= this.giveUpMs) {
+        this.pending.delete(k);
+        out.expired.push(m);
+        continue;
+      }
+      if (!m.reprompted && age >= this.thresholdMs) {
+        m.reprompted = true;
+        out.toReprompt.push(m);
+      }
+    }
+    return out;
+  }
+
+  get size(): number {
+    return this.pending.size;
+  }
+}
+
+/** Render the synthetic nudge text (carries the marker + the @ for routing). */
+export function nudgeText(botName: string, m: PendingMention, now: number): string {
+  const mins = Math.max(1, Math.round((now - m.at) / 60000));
+  const who = m.fromName || m.fromUID;
+  return (
+    `@${botName} ${NUDGE_MARKER} ${who} 在 ${mins} 分钟前 @ 了你(seq ${m.messageSeq})至今没有回应。` +
+    `现在就回应那条消息;确实无需回应也要回一句说明,不许默不作声。`
+  );
+}
